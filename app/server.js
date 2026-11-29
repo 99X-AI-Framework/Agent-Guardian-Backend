@@ -210,6 +210,9 @@ function start() {
       closeDb();
       process.exit(0);
     });
+    if (typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
