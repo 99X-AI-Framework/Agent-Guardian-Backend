@@ -32,7 +32,7 @@ function tryOpenDb() {
     db = new Database(resolvedDbPath, { readonly: true, fileMustExist: true });
     console.error(`Opened read-only Guardian database: ${resolvedDbPath}`);
     return true;
-  } catch (error) {
+  } catch {
     // The Supervisor may not have created the database yet. Never create it here.
     return false;
   }
@@ -45,7 +45,19 @@ function closeDb() {
 
 function runsWithHealth() {
   if (!db) return [];
-  const rows = db.prepare("SELECT run_id, started_at, ended_at, last_heartbeat_at, dropped_count FROM runs ORDER BY started_at DESC").all();
+  let rows;
+  try {
+    rows = db
+      .prepare(
+        "SELECT run_id, started_at, ended_at, last_heartbeat_at, dropped_count FROM runs ORDER BY started_at DESC",
+      )
+      .all();
+  } catch (error) {
+    if (String(error && error.message).includes("no such table")) {
+      return [];
+    }
+    throw error;
+  }
   const now = Date.now();
   return rows.map((row) => {
     const ended = row.ended_at !== null;
@@ -129,6 +141,9 @@ function createApp() {
           emitReset();
           return true;
         }
+        if (!cursorMsgId) {
+          cursorMsgId = row.message_id;
+        }
       } catch {
         emitReset();
         return true;
@@ -158,10 +173,11 @@ function createApp() {
     }
 
     const pollTimer = setInterval(() => {
-      if (closed) return;
+      if (closed || !db) return;
       try {
-        checkReset();
-        queryNew().forEach(sendRow);
+        const didReset = checkReset();
+        if (didReset) queryBackfill().forEach(sendRow);
+        else queryNew().forEach(sendRow);
       } catch {
         // A transient database replacement is handled by reset on the next poll.
       }
@@ -187,6 +203,17 @@ function start() {
   const server = createApp().listen(apiPort, "127.0.0.1", () => {
     console.error(`Agent Guardian backend listening on http://127.0.0.1:${apiPort}`);
   });
+
+  const shutdown = () => {
+    clearInterval(retryTimer);
+    server.close(() => {
+      closeDb();
+      process.exit(0);
+    });
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+
   return server;
 }
 
